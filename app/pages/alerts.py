@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QAbstractItemView, QComboBox, QHeaderView, QMessag
 from .. import theme
 from ..alerts import LEVEL_NAMES, METRIC_NAMES
 from ..charts import BarChart, DonutChart
-from ..widgets import Card, Page, StatCard, run_async
+from ..widgets import Card, Page, StatCard, configure_table_scrolling, run_async
 
 RANGES = [("1 giờ", 3600, 300, "%H:%M"), ("24 giờ", 86400, 3600, "%Hh"),
           ("7 ngày", 604800, 86400, "%d/%m"), ("30 ngày", 2592000, 86400, "%d")]
@@ -57,6 +57,7 @@ class AlertsPage(Page):
         self.model = QStandardItemModel(0, 5)
         self.model.setHorizontalHeaderLabels(["Thời gian", "Chỉ số", "Mức", "Giá trị", "Nội dung"])
         self.table = QTableView()
+        configure_table_scrolling(self.table)
         self.table.setModel(self.model)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)

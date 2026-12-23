@@ -6,6 +6,8 @@ import time
 import psutil
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from .process_sampler import ProcessSampler
+
 
 def cpu_model():
     if platform.system() == "Windows":
@@ -56,9 +58,11 @@ class Collector(QObject):
         self._processes = []
         self._partitions = []
         self._net_if = {}
+        self.process_sampler = ProcessSampler(self.cores)
 
     @Slot()
     def start(self):
+        self.process_sampler.start()
         psutil.cpu_percent(percpu=True)
         self._prev = self._counters()
         self.timer = QTimer(self)
@@ -75,6 +79,7 @@ class Collector(QObject):
     def stop(self):
         if self.timer:
             self.timer.stop()
+        self.process_sampler.stop()
 
     def _counters(self):
         net = psutil.net_io_counters()
@@ -86,31 +91,6 @@ class Collector(QObject):
             "read": disk.read_bytes if disk else 0, "write": disk.write_bytes if disk else 0,
             "ctx": cpu.ctx_switches, "irq": cpu.interrupts,
         }
-
-    def _scan_processes(self):
-        result = []
-        attrs = ["pid", "name", "username", "status", "num_threads", "memory_info", "memory_percent", "create_time"]
-        for proc in psutil.process_iter(attrs):
-            try:
-                info = proc.info
-                if info["pid"] == 0:
-                    continue
-                cpu = proc.cpu_percent(None) / self.cores
-                mem = info["memory_info"].rss if info["memory_info"] else 0
-                result.append({
-                    "pid": info["pid"],
-                    "name": info["name"] or "?",
-                    "user": (info["username"] or "").split("\\")[-1],
-                    "status": info["status"],
-                    "threads": info["num_threads"] or 0,
-                    "cpu": round(cpu, 1),
-                    "mem": round(info["memory_percent"] or 0, 2),
-                    "rss": mem,
-                    "started": info["create_time"] or 0,
-                })
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-        return result
 
     def _scan_partitions(self):
         parts = []
@@ -143,8 +123,9 @@ class Collector(QObject):
         rate = lambda k: max(now[k] - prev[k], 0) / dt
         self._prev = now
 
-        if self._tick % 3 == 0:
-            self._processes = self._scan_processes()
+        processes = self.process_sampler.poll()
+        if processes is not None:
+            self._processes = processes
         if self._tick % 10 == 0:
             self._partitions = self._scan_partitions()
             self._net_if = self._scan_interfaces()

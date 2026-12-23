@@ -8,50 +8,65 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QLineEdit, QMessag
 from .. import theme
 from ..charts import BarChart, DonutChart
 from ..theme import fmt_bytes
-from ..widgets import Card, Page
+from ..widgets import Card, Page, configure_table_scrolling
 
 COLUMNS = [("PID", "pid"), ("Tên", "name"), ("CPU %", "cpu"), ("RAM %", "mem"), ("Bộ nhớ", "rss"),
            ("Luồng", "threads"), ("Trạng thái", "status"), ("Người dùng", "user"), ("Bắt đầu", "started")]
+
+DISPLAY_ROLE = int(Qt.DisplayRole)
+SORT_ROLE = int(Qt.UserRole)
+ALIGNMENT_ROLE = int(Qt.TextAlignmentRole)
+RIGHT_ALIGNMENT = int(Qt.AlignRight | Qt.AlignVCenter)
+HORIZONTAL = Qt.Horizontal
 
 
 class ProcessModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.rows = []
+        self._values = []
+        self._display_cache = {}
 
     def set_rows(self, rows):
         self.beginResetModel()
         self.rows = rows
+        self._values = [tuple(row[key] for _, key in COLUMNS) for row in rows]
+        self._display_cache.clear()
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
-        return len(self.rows)
+        return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=QModelIndex()):
         return len(COLUMNS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+        if role == DISPLAY_ROLE and orientation == HORIZONTAL:
             return COLUMNS[section][0]
         return None
 
     def data(self, index, role=Qt.DisplayRole):
-        row = self.rows[index.row()]
-        key = COLUMNS[index.column()][1]
-        value = row[key]
-        if role == Qt.DisplayRole:
+        if role not in (DISPLAY_ROLE, SORT_ROLE, ALIGNMENT_ROLE) or not index.isValid():
+            return None
+        column = index.column()
+        if role == SORT_ROLE:
+            return self._values[index.row()][column]
+        if role == ALIGNMENT_ROLE:
+            return RIGHT_ALIGNMENT if column in (0, 2, 3, 4, 5) else None
+        cache_key = (index.row(), column)
+        if cache_key not in self._display_cache:
+            key = COLUMNS[column][1]
+            value = self._values[index.row()][column]
             if key == "rss":
-                return fmt_bytes(value)
-            if key in ("cpu", "mem"):
-                return f"{value:.1f}"
-            if key == "started":
-                return datetime.fromtimestamp(value).strftime("%d/%m %H:%M") if value else ""
-            return str(value)
-        if role == Qt.UserRole:
-            return value
-        if role == Qt.TextAlignmentRole and key in ("pid", "cpu", "mem", "rss", "threads"):
-            return int(Qt.AlignRight | Qt.AlignVCenter)
-        return None
+                text = fmt_bytes(value)
+            elif key in ("cpu", "mem"):
+                text = f"{value:.1f}"
+            elif key == "started":
+                text = datetime.fromtimestamp(value).strftime("%d/%m %H:%M") if value else ""
+            else:
+                text = str(value)
+            self._display_cache[cache_key] = text
+        return self._display_cache[cache_key]
 
 
 class ProcessesPage(Page):
@@ -82,6 +97,7 @@ class ProcessesPage(Page):
         self.proxy.setFilterKeyColumn(-1)
         self.search.textChanged.connect(self.proxy.setFilterFixedString)
         self.table = QTableView()
+        configure_table_scrolling(self.table)
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(2, Qt.DescendingOrder)
@@ -103,6 +119,8 @@ class ProcessesPage(Page):
         return self.proxy.data(idx[0], Qt.UserRole)
 
     def on_sample(self, s):
+        if not self.isVisible():
+            return
         procs = s["processes"]
         if procs is self.last or self.pause.isChecked():
             return

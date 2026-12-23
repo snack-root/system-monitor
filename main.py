@@ -1,14 +1,15 @@
 import sys
 
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
-
-from app.config import CONFIG_PATH, load_config, save_config
-from app.main_window import MainWindow, app_icon
-from app.theme import QSS
-
 
 def main():
+    # Spawned process samplers do not need to import or initialize Qt widgets.
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QApplication
+
+    from app.config import CONFIG_PATH, load_config, save_config
+    from app.main_window import MainWindow, app_icon
+    from app.theme import QSS
+
     app = QApplication(sys.argv)
     app.setApplicationName("System Monitor")
     app.setStyle("Fusion")
@@ -32,4 +33,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+
+    freeze_support()
     main()

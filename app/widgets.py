@@ -1,9 +1,63 @@
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QScrollArea, QSizePolicy,
+    QToolTip, QVBoxLayout, QWidget,
 )
 
 from . import theme
+
+
+class SmoothWheelScroller(QObject):
+    """Animate mouse wheel steps; preserve native high resolution touchpad input."""
+
+    def __init__(self, area):
+        super().__init__(area)
+        self.area = area
+        self.animation = QPropertyAnimation(area.verticalScrollBar(), b"value", self)
+        self.animation.setDuration(130)
+        self.animation.setEasingCurve(QEasingCurve.OutCubic)
+        self.target = 0
+        self.direction = 0
+        area.viewport().installEventFilter(self)
+        area.verticalScrollBar().sliderPressed.connect(self.animation.stop)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Hide:
+            self.animation.stop()
+        if event.type() != QEvent.Wheel:
+            return False
+        # Leave touchpads, horizontal scrolling and modified wheel gestures native.
+        if not event.pixelDelta().isNull() or event.modifiers() or not event.angleDelta().y():
+            self.animation.stop()
+            return False
+        bar = self.area.verticalScrollBar()
+        delta = -event.angleDelta().y() / 120 * 96
+        direction = 1 if delta > 0 else -1
+        running = self.animation.state() == QPropertyAnimation.Running
+        base = self.target if running and direction == self.direction else bar.value()
+        target = max(bar.minimum(), min(bar.maximum(), round(base + delta)))
+        if target == bar.value():
+            self.animation.stop()
+            return False  # Allow a containing scroll area to handle the edge.
+        self.animation.stop()
+        self.target, self.direction = target, direction
+        self.animation.setStartValue(bar.value())
+        self.animation.setEndValue(target)
+        self.animation.start()
+        QToolTip.hideText()
+        event.accept()
+        return True
+
+
+def configure_table_scrolling(table):
+    """Fixed single-line rows avoid repeated text layout while scrolling."""
+    table.setWordWrap(False)
+    table.setTextElideMode(Qt.ElideMiddle)
+    table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+    table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+    table.verticalHeader().setDefaultSectionSize(30)
+    table._wheel_scroller = SmoothWheelScroller(table)
 
 
 class Card(QFrame):
@@ -67,6 +121,10 @@ class StatCard(QFrame):
 class Page(QScrollArea):
     def __init__(self, title, subtitle=""):
         super().__init__()
+        self._last_sample = None
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_visible)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         inner = QWidget(objectName="page")
@@ -85,6 +143,7 @@ class Page(QScrollArea):
         head.addLayout(self.toolbar)
         self.layout_.addLayout(head)
         self.setWidget(inner)
+        self._wheel_scroller = SmoothWheelScroller(self)
 
     def add(self, widget, stretch=0):
         self.layout_.addWidget(widget, stretch)
@@ -103,6 +162,20 @@ class Page(QScrollArea):
 
     def on_sample(self, snap):
         pass
+
+    def receive_sample(self, snap):
+        self._last_sample = snap
+        self._refresh_timer.stop()
+        self.on_sample(snap)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._last_sample is not None:
+            self._refresh_timer.start(0)
+
+    def _refresh_visible(self):
+        if self.isVisible() and self._last_sample is not None:
+            self.on_sample(self._last_sample)
 
 
 class _Signals(QObject):

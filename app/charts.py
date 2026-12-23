@@ -8,9 +8,9 @@ from PySide6.QtCharts import (
     QHorizontalBarSeries, QHorizontalStackedBarSeries, QLegend, QLineSeries, QPieSeries,
     QStackedBarSeries, QValueAxis,
 )
-from PySide6.QtCore import QDateTime, QMargins, QPointF, QRectF, Qt
+from PySide6.QtCore import QDateTime, QMargins, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QToolTip
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsSimpleTextItem, QGraphicsTextItem, QToolTip
 
 from . import theme
 
@@ -86,6 +86,21 @@ class BaseView(QChartView):
         self.setStyleSheet("background: transparent; border: none;")
         self.setMinimumHeight(min_height)
         self.setMouseTracking(True)
+        self._label_cache_timer = QTimer(self)
+        self._label_cache_timer.setSingleShot(True)
+        self._label_cache_timer.timeout.connect(self._cache_labels)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._label_cache_timer.start(0)
+
+    def _cache_labels(self):
+        # Qt invalidates each text item's cache when its label or font changes.
+        # Keep paths/series uncached so live data does not allocate large images.
+        for item in self.scene().items():
+            if isinstance(item, (QGraphicsSimpleTextItem, QGraphicsTextItem)):
+                if item.cacheMode() != QGraphicsItem.DeviceCoordinateCache:
+                    item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
 
 
 class LineChart(BaseView):
@@ -103,6 +118,7 @@ class LineChart(BaseView):
         self.columns = [[] for _ in series]
         self.div = 1
         self.hover_index = None
+        self._numeric_xs = []
         self.lines = []
 
         if time_axis:
@@ -169,6 +185,7 @@ class LineChart(BaseView):
             self.ax_y.setRange(0, top)
             self.ax_y.setLabelFormat(("%.0f " + self.unit).strip())
         xv = [x.timestamp() * 1000 if isinstance(x, datetime) else x for x in self.xs]
+        self._numeric_xs = xv
         for (line, _), col in zip(self.lines, self.columns):
             line.replace([QPointF(x, (v or 0) / self.div) for x, v in zip(xv, col)])
         if xv:
@@ -180,9 +197,10 @@ class LineChart(BaseView):
             elif not getattr(self, "window", None):
                 self.ax_x.setRange(xv[0], xv[-1])
         self.viewport().update()
+        self._label_cache_timer.start(0)
 
     def _x_values(self):
-        return [x.timestamp() * 1000 if isinstance(x, datetime) else x for x in self.xs]
+        return self._numeric_xs
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -198,6 +216,8 @@ class LineChart(BaseView):
         if i > 0 and (i == len(xv) or abs(xv[i - 1] - target) < abs(xv[i] - target)):
             i -= 1
         i = min(max(i, 0), len(xv) - 1)
+        if self.hover_index == i:
+            return
         self.hover_index = i
         x = self.xs[i]
         head = x.strftime("%d/%m %H:%M") if isinstance(x, datetime) else f"{x:.0f} s"
@@ -245,15 +265,36 @@ class RealtimeChart(LineChart):
         super().__init__(series, **kw)
         self.window = window
         self.buffer = deque(maxlen=window * 4)
+        self._revision = 0
+        self._rendered_revision = -1
         self.ax_x.setRange(-window, 0)
 
     def push(self, ts, values):
+        if self.buffer and self.buffer[-1][0] == ts:
+            if self.buffer[-1][1] == values:
+                if self.isVisible():
+                    self._render_buffer()
+                return
+            self.buffer.pop()
         self.buffer.append((ts, values))
+        self._revision += 1
         while self.buffer and ts - self.buffer[0][0] > self.window + 1:
             self.buffer.popleft()
+        if self.isVisible():
+            self._render_buffer()
+
+    def _render_buffer(self):
+        if not self.buffer or self._rendered_revision == self._revision:
+            return
+        ts = self.buffer[-1][0]
         xs = [t - ts for t, _ in self.buffer]
         cols = [[v[k] for _, v in self.buffer] for k in range(len(self.specs))]
         self.set_data(xs, cols)
+        self._rendered_revision = self._revision
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._render_buffer()
 
 
 class DonutChart(BaseView):
@@ -285,12 +326,16 @@ class DonutChart(BaseView):
 
     def set_values(self, values, main="", sub="", status=None):
         for sl, v in zip(self.pie.slices(), values):
-            sl.setValue(max(float(v), 0.0001))
+            value = max(float(v), 0.0001)
+            if sl.value() != value:
+                sl.setValue(value)
         self.center_main, self.center_sub, self.status = main, sub, status
         self.viewport().update()
 
     def set_slice_color(self, index, color):
-        self.pie.slices()[index].setBrush(QColor(color))
+        sl = self.pie.slices()[index]
+        if sl.brush().color() != QColor(color):
+            sl.setBrush(QColor(color))
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
@@ -352,6 +397,8 @@ class BarChart(BaseView):
         self.integer = integer
         self.categories = []
         self.full_names = []
+        self._last_data = None
+        self._label_layout = None
         cls = {(False, False): QBarSeries, (True, False): QHorizontalBarSeries,
                (False, True): QStackedBarSeries, (True, True): QHorizontalStackedBarSeries}[(horizontal, stacked)]
         self.series = cls()
@@ -395,6 +442,10 @@ class BarChart(BaseView):
     def _fit_labels(self):
         if self.horizontal:
             return
+        layout = (tuple(self.categories), round(self.chart_.plotArea().width()))
+        if layout == self._label_layout:
+            return
+        self._label_layout = layout
         for label in self.ax_cat.categoriesLabels():
             self.ax_cat.remove(label)
         n = len(self.categories)
@@ -412,6 +463,12 @@ class BarChart(BaseView):
         self._fit_labels()
 
     def set_data(self, categories, columns):
+        categories = tuple(categories)
+        columns = tuple(tuple(column) for column in columns)
+        data = (categories, columns)
+        if data == self._last_data:
+            return
+        self._last_data = data
         names = [str(c) for c in categories]
         short = [n if len(n) <= self.max_label else n[: self.max_label - 1] + "…" for n in names]
         seen = {}
@@ -437,6 +494,7 @@ class BarChart(BaseView):
                 self.ax_cat.setCategories(short)
             else:
                 self._fit_labels()
+            self._label_cache_timer.start(0)
         if self.stacked:
             peak = max((sum(vals) for vals in zip(*cols)), default=0)
         else:

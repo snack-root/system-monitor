@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -16,9 +17,14 @@ from .pages.history import HistoryPage
 from .pages.live import CpuPage, DashboardPage, DiskPage, MemoryPage, NetworkPage
 from .pages.processes import ProcessesPage
 from .pages.settings import SettingsPage
+from .pages.storage import StoragePage
 
 
 def app_icon():
+    asset = Path(__file__).with_name("assets") / "system-monitor.svg"
+    if asset.exists():
+        return QIcon(str(asset))
+
     pix = QPixmap(64, 64)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -72,6 +78,7 @@ class MainWindow(QMainWindow):
             ("CPU", CpuPage(self.info)),
             ("Bộ nhớ", MemoryPage(self.info)),
             ("Ổ đĩa", DiskPage(self.info)),
+            ("Phân tích dung lượng", StoragePage()),
             ("Mạng", NetworkPage(self.info)),
             ("Tiến trình", ProcessesPage(self.info)),
             ("Lịch sử", HistoryPage(self.ctx)),
@@ -79,9 +86,10 @@ class MainWindow(QMainWindow):
             ("Cài đặt", SettingsPage(cfg)),
         ]
         self.dashboard = self.pages[0][1]
-        self.history = self.pages[6][1]
-        self.alerts = self.pages[7][1]
-        self.settings = self.pages[8][1]
+        self.storage = next(page for _, page in self.pages if isinstance(page, StoragePage))
+        self.history = next(page for _, page in self.pages if isinstance(page, HistoryPage))
+        self.alerts = next(page for _, page in self.pages if isinstance(page, AlertsPage))
+        self.settings = next(page for _, page in self.pages if isinstance(page, SettingsPage))
         self.settings.applied.connect(self.apply_settings)
 
         root = QWidget(objectName="root")
@@ -176,7 +184,7 @@ class MainWindow(QMainWindow):
 
     def on_sample(self, snap):
         for _, page in self.pages:
-            page.on_sample(snap)
+            page.receive_sample(snap)
         self.sample_label.setText(f"Cập nhật {datetime.fromtimestamp(snap['ts']):%H:%M:%S}")
         if self.writer and snap["ts"] - self.last_log >= self.cfg["log_interval_s"]:
             self.last_log = snap["ts"]
@@ -203,6 +211,7 @@ class MainWindow(QMainWindow):
             self.start_writer()
 
     def closeEvent(self, event):
+        self.storage.shutdown()
         QMetaObject.invokeMethod(self.collector, "stop", Qt.BlockingQueuedConnection)
         self.thread.quit()
         self.thread.wait(3000)

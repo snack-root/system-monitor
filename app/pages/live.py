@@ -59,6 +59,11 @@ class DashboardPage(Page):
             gauge.thresholds = th[key]
 
     def on_sample(self, s):
+        self.cpu_ram.push(s["ts"], [s["cpu"], s["ram"]["percent"]])
+        self.net.push(s["ts"], [s["net_down"], s["net_up"]])
+        self.disk_io.push(s["ts"], [s["disk_read"], s["disk_write"]])
+        if not self.isVisible():
+            return
         self.g_cpu.set_value(s["cpu"], f"{s['freq']:.0f} MHz" if s["freq"] else "")
         self.g_ram.set_value(s["ram"]["percent"], f"{fmt_bytes(s['ram']['used'])} / {fmt_bytes(s['ram']['total'])}")
         self.g_disk.set_value(s["disk_main"], s["disk_main_mount"])
@@ -71,10 +76,6 @@ class DashboardPage(Page):
         self.s_upl.set(fmt_rate(s["net_up"]), f"Tổng {fmt_bytes(s['net_sent_total'])}")
         b = s["battery"]
         self.s_bat.set(f"{b['percent']:.0f}%" if b else "Không có", ("Đang sạc" if b["plugged"] else "Dùng pin") if b else "Máy để bàn")
-        ts = s["ts"]
-        self.cpu_ram.push(ts, [s["cpu"], s["ram"]["percent"]])
-        self.net.push(ts, [s["net_down"], s["net_up"]])
-        self.disk_io.push(ts, [s["disk_read"], s["disk_write"]])
         top = sorted(s["processes"], key=lambda p: p["cpu"], reverse=True)[:8]
         self.top.set_data([p["name"] for p in top], [[p["cpu"] for p in top]])
 
@@ -104,14 +105,16 @@ class CpuPage(Page):
         self.finish()
 
     def on_sample(self, s):
+        self.total.push(s["ts"], [s["cpu"]])
+        self.freq.push(s["ts"], [s["freq"]])
+        self.heat.push(s["ts"], s["per_cpu"][: len(self.heat.specs)])
+        if not self.isVisible():
+            return
         self.s_total.set(f"{s['cpu']:.1f}%", f"{len(s['per_cpu'])} luồng")
         self.s_freq.set(f"{s['freq']:.0f} MHz", f"Tối đa {s['freq_max']:.0f} MHz" if s["freq_max"] else "")
         self.s_ctx.set(f"{s['ctx_rate']:,.0f}/s")
         self.s_irq.set(f"{s['irq_rate']:,.0f}/s")
-        self.total.push(s["ts"], [s["cpu"]])
-        self.freq.push(s["ts"], [s["freq"]])
         self.cores.set_data([f"{i}" for i in range(len(s["per_cpu"]))], [s["per_cpu"]])
-        self.heat.push(s["ts"], s["per_cpu"][: len(self.heat.specs)])
 
 
 class MemoryPage(Page):
@@ -137,13 +140,15 @@ class MemoryPage(Page):
         self.finish()
 
     def on_sample(self, s):
+        self.line.push(s["ts"], [s["ram"]["percent"], s["swap"]["percent"]])
+        if not self.isVisible():
+            return
         r, w = s["ram"], s["swap"]
         self.s_used.set(fmt_bytes(r["used"]), f"{r['percent']:.1f}%")
         self.s_avail.set(fmt_bytes(r["available"]))
         self.s_swap.set(fmt_bytes(w["used"]), f"{w['percent']:.1f}% của {fmt_bytes(w['total'])}")
         self.ram_pie.set_values([r["used"], r["available"]], f"{r['percent']:.0f}%", fmt_bytes(r["used"]))
         self.swap_pie.set_values([w["used"], max(w["total"] - w["used"], 0)], f"{w['percent']:.0f}%", fmt_bytes(w["used"]))
-        self.line.push(s["ts"], [r["percent"], w["percent"]])
         top = sorted(s["processes"], key=lambda p: p["rss"], reverse=True)[:10]
         if top:
             self.s_top.set(top[0]["name"], fmt_bytes(top[0]["rss"]))
@@ -171,6 +176,9 @@ class DiskPage(Page):
         self.finish()
 
     def on_sample(self, s):
+        self.io.push(s["ts"], [s["disk_read"], s["disk_write"]])
+        if not self.isVisible():
+            return
         self.s_read.set(fmt_rate(s["disk_read"]), f"Tổng {fmt_bytes(s['disk_read_total'])}")
         self.s_write.set(fmt_rate(s["disk_write"]), f"Tổng {fmt_bytes(s['disk_write_total'])}")
         parts = s["partitions"]
@@ -179,7 +187,6 @@ class DiskPage(Page):
         names = [p["mount"] for p in parts]
         self.parts.set_data(names, [[p["used"] / 1024 ** 3 for p in parts], [p["free"] / 1024 ** 3 for p in parts]])
         self.pct.set_data(names, [[p["percent"] for p in parts]])
-        self.io.push(s["ts"], [s["disk_read"], s["disk_write"]])
 
 
 class NetworkPage(Page):
@@ -204,13 +211,15 @@ class NetworkPage(Page):
         self.finish()
 
     def on_sample(self, s):
+        self.line.push(s["ts"], [s["net_down"], s["net_up"]])
         self.peak = max(self.peak, s["net_down"])
+        if not self.isVisible():
+            return
         self.s_down.set(fmt_rate(s["net_down"]), f"Tổng {fmt_bytes(s['net_recv_total'])}")
         self.s_up.set(fmt_rate(s["net_up"]), f"Tổng {fmt_bytes(s['net_sent_total'])}")
         self.s_peak.set(fmt_rate(self.peak), "từ khi mở ứng dụng")
         ifs = s["interfaces"]
         self.s_if.set(str(len(ifs)), ", ".join(list(ifs)[:2]))
-        self.line.push(s["ts"], [s["net_down"], s["net_up"]])
         items = sorted(ifs.items(), key=lambda kv: kv[1]["recv"], reverse=True)[:8]
         self.ifs.set_data([k for k, _ in items], [[v["recv"] / 1048576 for _, v in items],
                                                   [v["sent"] / 1048576 for _, v in items]])
